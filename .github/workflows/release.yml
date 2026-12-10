@@ -1,0 +1,83 @@
+name: Release Builds (Windows & Linux)
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ninja-build flex libfl-dev bison \
+            libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev \
+            libgl1-mesa-dev libglu1-mesa-dev
+
+      - name: Configure CMake
+        run: cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+      - name: Build
+        run: cmake --build build --target engine-sim-app
+
+      - name: Package Linux release
+        run: |
+          mkdir -p dist/engine-sim-linux-x64/bin
+          cp build/engine-sim-app dist/engine-sim-linux-x64/bin/
+          cp -r assets es fonts dist/engine-sim-linux-x64/
+          tar -czf engine-sim-linux-x64.tar.gz -C dist engine-sim-linux-x64
+
+      - name: Upload Linux artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-sim-linux-x64
+          path: engine-sim-linux-x64.tar.gz
+
+      - name: Attach Linux archive to Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: engine-sim-linux-x64.tar.gz
+
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Flex and Bison
+        run: choco install winflexbison3 -y
+
+      - name: Configure CMake
+        run: cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
+
+      - name: Build
+        run: cmake --build build --config Release --target engine-sim-app
+
+      - name: Package Windows release
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force -Path dist/engine-sim-windows-x64/bin | Out-Null
+          Copy-Item build/Release/engine-sim-app.exe dist/engine-sim-windows-x64/bin/
+          Copy-Item -Recurse assets, es, fonts dist/engine-sim-windows-x64/
+          Compress-Archive -Path dist/engine-sim-windows-x64 -DestinationPath engine-sim-windows-x64.zip
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: engine-sim-windows-x64
+          path: engine-sim-windows-x64.zip
+
+      - name: Attach Windows archive to Release
+        if: github.event_name == 'release'
+        uses: softprops/action-gh-release@v2
+        with:
+          files: engine-sim-windows-x64.zip

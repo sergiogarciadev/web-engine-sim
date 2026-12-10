@@ -198,6 +198,32 @@ namespace ysMouse {
     };
 }
 
+namespace ysGamepad {
+    enum class Button {
+        FaceDown,    // Xbox A
+        FaceRight,   // Xbox B
+        FaceLeft,    // Xbox X
+        FaceUp,      // Xbox Y
+        LeftBumper,  // Xbox LB
+        RightBumper, // Xbox RB
+        DpadUp,
+        DpadDown,
+        DpadLeft,
+        DpadRight,
+        Start,
+        Back
+    };
+
+    enum class Axis {
+        LeftX,
+        LeftY,
+        RightX,
+        RightY,
+        LeftTrigger,
+        RightTrigger
+    };
+}
+
 // GPU / Rendering abstractions
 class ysRenderTarget {
 public:
@@ -513,6 +539,14 @@ namespace dbasic {
         bool ProcessMouseButtonDown(ysMouse::Button button);
         bool ProcessMouseButtonUp(ysMouse::Button button);
 
+        bool IsGamepadConnected() const;
+        int GetActiveGamepad() const { return m_activeGamepad; }
+        std::string GetGamepadName() const;
+        bool IsGamepadButtonDown(ysGamepad::Button button) const;
+        bool ProcessGamepadButtonDown(ysGamepad::Button button);
+        float GetGamepadAxis(ysGamepad::Axis axis) const;
+        float GetGamepadTrigger(ysGamepad::Axis trigger) const;
+
         void DrawGeneric(
             StageEnableFlags flags,
             ysGPUBuffer *indexBuffer,
@@ -544,6 +578,9 @@ namespace dbasic {
         ysInputLayout m_defaultInputLayout;
         ShaderSet *m_shaderSet = nullptr;
         int m_mouseWheelAccum = 0;
+        int m_activeGamepad = -1;
+        bool m_ltCalibrated[4] = { false, false, false, false };
+        bool m_rtCalibrated[4] = { false, false, false, false };
     };
 }
 

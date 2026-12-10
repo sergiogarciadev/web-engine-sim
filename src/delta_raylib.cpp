@@ -3,8 +3,17 @@
 #include <raylib.h>
 #include <rlgl.h>
 
+extern "C" {
+    int glfwJoystickIsGamepad(int jid);
+    const char *glfwGetJoystickGUID(int jid);
+    const char *glfwGetJoystickName(int jid);
+    const float *glfwGetJoystickAxes(int jid, int *count);
+    const unsigned char *glfwGetJoystickButtons(int jid, int *count);
+}
+
 #include <algorithm>
 #include <atomic>
+#include <cctype>
 #include <fstream>
 #include <mutex>
 
@@ -112,6 +121,36 @@ namespace {
             case ysMouse::Button::Right: return MOUSE_BUTTON_RIGHT;
             case ysMouse::Button::Middle: return MOUSE_BUTTON_MIDDLE;
             default: return MOUSE_BUTTON_LEFT;
+        }
+    }
+
+    int mapGamepadButton(ysGamepad::Button button) {
+        switch (button) {
+            case ysGamepad::Button::FaceDown: return GAMEPAD_BUTTON_RIGHT_FACE_DOWN;
+            case ysGamepad::Button::FaceRight: return GAMEPAD_BUTTON_RIGHT_FACE_RIGHT;
+            case ysGamepad::Button::FaceLeft: return GAMEPAD_BUTTON_RIGHT_FACE_LEFT;
+            case ysGamepad::Button::FaceUp: return GAMEPAD_BUTTON_RIGHT_FACE_UP;
+            case ysGamepad::Button::LeftBumper: return GAMEPAD_BUTTON_LEFT_TRIGGER_1;
+            case ysGamepad::Button::RightBumper: return GAMEPAD_BUTTON_RIGHT_TRIGGER_1;
+            case ysGamepad::Button::DpadUp: return GAMEPAD_BUTTON_LEFT_FACE_UP;
+            case ysGamepad::Button::DpadDown: return GAMEPAD_BUTTON_LEFT_FACE_DOWN;
+            case ysGamepad::Button::DpadLeft: return GAMEPAD_BUTTON_LEFT_FACE_LEFT;
+            case ysGamepad::Button::DpadRight: return GAMEPAD_BUTTON_LEFT_FACE_RIGHT;
+            case ysGamepad::Button::Start: return GAMEPAD_BUTTON_MIDDLE_RIGHT;
+            case ysGamepad::Button::Back: return GAMEPAD_BUTTON_MIDDLE_LEFT;
+            default: return GAMEPAD_BUTTON_UNKNOWN;
+        }
+    }
+
+    int mapGamepadAxis(ysGamepad::Axis axis) {
+        switch (axis) {
+            case ysGamepad::Axis::LeftX: return GAMEPAD_AXIS_LEFT_X;
+            case ysGamepad::Axis::LeftY: return GAMEPAD_AXIS_LEFT_Y;
+            case ysGamepad::Axis::RightX: return GAMEPAD_AXIS_RIGHT_X;
+            case ysGamepad::Axis::RightY: return GAMEPAD_AXIS_RIGHT_Y;
+            case ysGamepad::Axis::LeftTrigger: return GAMEPAD_AXIS_LEFT_TRIGGER;
+            case ysGamepad::Axis::RightTrigger: return GAMEPAD_AXIS_RIGHT_TRIGGER;
+            default: return GAMEPAD_AXIS_LEFT_X;
         }
     }
 }
@@ -757,6 +796,49 @@ namespace dbasic {
         }
     }
 
+    static bool isLikelyGamepadDevice(int jid, bool &isKnownGamepad, bool &isPreferredName) {
+        isKnownGamepad = (glfwJoystickIsGamepad(jid) != 0);
+        isPreferredName = false;
+
+        const char *rawName = glfwGetJoystickName(jid);
+        std::string lowerName = rawName ? rawName : "";
+        for (char &c : lowerName) {
+            c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+        }
+
+        // Reject mice, keyboards, receivers, and non-controller HID devices
+        static const char *kRejectTokens[] = {
+            "mouse", "keyboard", "touchpad", "trackpad", "trackpoint",
+            "consumer control", "system control", "ckb ", "virtual"
+        };
+        for (const char *tok : kRejectTokens) {
+            if (lowerName.find(tok) != std::string::npos) {
+                return false;
+            }
+        }
+
+        int axisCount = 0;
+        glfwGetJoystickAxes(jid, &axisCount);
+        int buttonCount = 0;
+        glfwGetJoystickButtons(jid, &buttonCount);
+
+        static const char *kPreferTokens[] = {
+            "xbox", "x-box", "gamepad", "controller", "joystick",
+            "dualshock", "dualsense", "playstation", "nintendo", "8bitdo"
+        };
+        for (const char *tok : kPreferTokens) {
+            if (lowerName.find(tok) != std::string::npos) {
+                isPreferredName = true;
+                break;
+            }
+        }
+
+        if (isKnownGamepad && axisCount >= 2 && buttonCount >= 6) {
+            return true;
+        }
+        return (axisCount >= 4 && buttonCount >= 10);
+    }
+
     void DeltaEngine::StartFrame() {
         g_profDrawCalls = 0;
         g_profTriangles = 0;
@@ -764,6 +846,69 @@ namespace dbasic {
         g_profDrawMs = 0.0;
         g_profTextMs = 0.0;
         m_mouseWheelAccum += static_cast<int>(GetMouseWheelMove());
+
+        // Hot-plug gamepad detection across slots 0..15, filtering out mice/keyboards
+        int foundGamepad = -1;
+        int bestScore = -1;
+        for (int i = 0; i < 4; ++i) {
+            if (IsGamepadAvailable(i)) {
+                bool isKnown = false;
+                bool isPreferred = false;
+                if (!isLikelyGamepadDevice(i, isKnown, isPreferred)) {
+                    m_ltCalibrated[i] = false;
+                    m_rtCalibrated[i] = false;
+                    continue;
+                }
+
+                if (!isKnown) {
+                    const char *guid = glfwGetJoystickGUID(i);
+                    if (guid && guid[0] != '\0') {
+                        const char *jname = glfwGetJoystickName(i);
+                        int btnCount = 0;
+                        glfwGetJoystickButtons(i, &btnCount);
+                        int axCount = 0;
+                        glfwGetJoystickAxes(i, &axCount);
+
+                        std::string mapping;
+                        if (btnCount >= 14 && axCount >= 6) {
+                            // Linux hid_microsoft Xbox Bluetooth layout (15 buttons, 6 axes + hat)
+                            mapping = std::string(guid) + "," +
+                                (jname ? jname : "Xbox Wireless Controller") +
+                                ",a:b0,b:b1,x:b3,y:b4,"
+                                "leftshoulder:b6,rightshoulder:b7,back:b10,start:b11,guide:b12,"
+                                "leftstick:b13,rightstick:b14,"
+                                "leftx:a0,lefty:a1,lefttrigger:a4,rightx:a2,righty:a3,righttrigger:a5,"
+                                "dpup:h0.1,dpleft:h0.8,dpdown:h0.4,dpright:h0.2,";
+                        } else {
+                            // Standard xpad / xpadneo layout
+                            mapping = std::string(guid) + "," +
+                                (jname ? jname : "Xbox Wireless Controller") +
+                                ",a:b0,b:b1,x:b2,y:b3,"
+                                "leftshoulder:b4,rightshoulder:b5,back:b6,start:b7,guide:b8,"
+                                "leftstick:b9,rightstick:b10,"
+                                "leftx:a0,lefty:a1,lefttrigger:a2,rightx:a3,righty:a4,righttrigger:a5,"
+                                "dpup:h0.1,dpleft:h0.8,dpdown:h0.4,dpright:h0.2,";
+                        }
+                        SetGamepadMappings(mapping.c_str());
+                    }
+                }
+
+                const int score = (isPreferred ? 2 : 0) + (isKnown ? 1 : 0);
+                if (foundGamepad < 0 || score > bestScore) {
+                    foundGamepad = i;
+                    bestScore = score;
+                }
+
+                float lt = GetGamepadAxisMovement(i, GAMEPAD_AXIS_LEFT_TRIGGER);
+                if (lt < -0.1f || lt > 0.1f) m_ltCalibrated[i] = true;
+                float rt = GetGamepadAxisMovement(i, GAMEPAD_AXIS_RIGHT_TRIGGER);
+                if (rt < -0.1f || rt > 0.1f) m_rtCalibrated[i] = true;
+            } else {
+                m_ltCalibrated[i] = false;
+                m_rtCalibrated[i] = false;
+            }
+        }
+        m_activeGamepad = foundGamepad;
 
         Color clearCol = { 14, 16, 18, 255 };
         if (m_shaderSet && !m_shaderSet->m_stages.empty()) {
@@ -841,6 +986,41 @@ namespace dbasic {
 
     bool DeltaEngine::ProcessMouseButtonUp(ysMouse::Button button) {
         return ::IsMouseButtonReleased(mapMouseButton(button));
+    }
+
+    bool DeltaEngine::IsGamepadConnected() const {
+        return m_activeGamepad >= 0 && IsGamepadAvailable(m_activeGamepad);
+    }
+
+    std::string DeltaEngine::GetGamepadName() const {
+        if (!IsGamepadConnected()) return "";
+        const char *name = ::GetGamepadName(m_activeGamepad);
+        return name ? std::string(name) : "Gamepad";
+    }
+
+    bool DeltaEngine::IsGamepadButtonDown(ysGamepad::Button button) const {
+        if (!IsGamepadConnected()) return false;
+        return ::IsGamepadButtonDown(m_activeGamepad, mapGamepadButton(button));
+    }
+
+    bool DeltaEngine::ProcessGamepadButtonDown(ysGamepad::Button button) {
+        if (!IsGamepadConnected()) return false;
+        return ::IsGamepadButtonPressed(m_activeGamepad, mapGamepadButton(button));
+    }
+
+    float DeltaEngine::GetGamepadAxis(ysGamepad::Axis axis) const {
+        if (!IsGamepadConnected()) return 0.0f;
+        return GetGamepadAxisMovement(m_activeGamepad, mapGamepadAxis(axis));
+    }
+
+    float DeltaEngine::GetGamepadTrigger(ysGamepad::Axis trigger) const {
+        if (!IsGamepadConnected()) return 0.0f;
+        const bool calibrated = (trigger == ysGamepad::Axis::LeftTrigger)
+            ? m_ltCalibrated[m_activeGamepad]
+            : m_rtCalibrated[m_activeGamepad];
+        if (!calibrated) return 0.0f;
+        const float raw = GetGamepadAxisMovement(m_activeGamepad, mapGamepadAxis(trigger));
+        return std::clamp((raw + 1.0f) * 0.5f, 0.0f, 1.0f);
     }
 
     static void ensureGpuBuffersUploaded(ysGPUBuffer *vertexBuffer, ysGPUBuffer *indexBuffer) {

@@ -335,7 +335,20 @@ void EngineSimApplication::run() {
 
         if (!m_engine.IsOpen()) break;
 
-        if (m_engine.ProcessKeyDown(ysKey::Code::L)) {
+        const bool gamepadConnected = m_engine.IsGamepadConnected();
+        if (gamepadConnected != m_gamepadWasConnected) {
+            m_gamepadWasConnected = gamepadConnected;
+            if (m_infoCluster != nullptr) {
+                m_infoCluster->setLogMessage(
+                    gamepadConnected
+                        ? ("Gamepad connected: " + m_engine.GetGamepadName())
+                        : "Gamepad disconnected");
+            }
+        }
+
+        if (m_engine.ProcessKeyDown(ysKey::Code::L) ||
+            m_engine.ProcessGamepadButtonDown(ysGamepad::Button::Start))
+        {
             m_engineMenuOpen = !m_engineMenuOpen;
             if (m_engineMenuOpen) {
                 scanEngineScripts();
@@ -821,19 +834,49 @@ void EngineSimApplication::processEngineInput() {
         fineControlInUse = true;
     }
 
+    if (m_simulator->m_dyno.m_hold) {
+        if (m_engine.ProcessGamepadButtonDown(ysGamepad::Button::DpadUp)) {
+            m_dynoSpeed = clamp(
+                m_dynoSpeed + m_iceEngine->getDynoHoldStep(),
+                m_iceEngine->getDynoMinSpeed(),
+                m_iceEngine->getDynoMaxSpeed());
+            m_infoCluster->setLogMessage("[D-Pad Up] - Set dyno speed to " + std::to_string(units::toRpm(m_dynoSpeed)));
+        }
+        else if (m_engine.ProcessGamepadButtonDown(ysGamepad::Button::DpadDown)) {
+            m_dynoSpeed = clamp(
+                m_dynoSpeed - m_iceEngine->getDynoHoldStep(),
+                m_iceEngine->getDynoMinSpeed(),
+                m_iceEngine->getDynoMaxSpeed());
+            m_infoCluster->setLogMessage("[D-Pad Down] - Set dyno speed to " + std::to_string(units::toRpm(m_dynoSpeed)));
+        }
+    }
+
     const double prevTargetThrottle = m_targetSpeedSetting;
     m_targetSpeedSetting = fineControlMode ? m_targetSpeedSetting : 0.0;
+    const float gamepadThrottle = m_engine.GetGamepadTrigger(ysGamepad::Axis::LeftTrigger);
     if (m_engine.IsKeyDown(ysKey::Code::Q)) {
         m_targetSpeedSetting = 0.01;
+        m_gamepadThrottleActive = false;
     }
     else if (m_engine.IsKeyDown(ysKey::Code::W)) {
         m_targetSpeedSetting = 0.1;
+        m_gamepadThrottleActive = false;
     }
     else if (m_engine.IsKeyDown(ysKey::Code::E)) {
         m_targetSpeedSetting = 0.2;
+        m_gamepadThrottleActive = false;
     }
     else if (m_engine.IsKeyDown(ysKey::Code::R)) {
         m_targetSpeedSetting = 1.0;
+        m_gamepadThrottleActive = false;
+    }
+    else if (gamepadThrottle > 0.02f) {
+        m_targetSpeedSetting = gamepadThrottle;
+        m_gamepadThrottleActive = true;
+    }
+    else if (m_gamepadThrottleActive) {
+        m_targetSpeedSetting = 0.0;
+        m_gamepadThrottleActive = false;
     }
     else if (fineControlMode && !fineControlInUse) {
         m_targetSpeedSetting = clamp(m_targetSpeedSetting + mouseWheelDelta * 0.0001);
@@ -846,7 +889,9 @@ void EngineSimApplication::processEngineInput() {
     m_speedSetting = m_targetSpeedSetting * 0.5 + 0.5 * m_speedSetting;
 
     m_iceEngine->setSpeedControl(m_speedSetting);
-    if (m_engine.ProcessKeyDown(ysKey::Code::M)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::M) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::DpadRight))
+    {
         const int currentLayer = getViewParameters().Layer0;
         if (currentLayer + 1 < m_iceEngine->getMaxDepth()) {
             setViewLayer(currentLayer + 1);
@@ -855,14 +900,18 @@ void EngineSimApplication::processEngineInput() {
         m_infoCluster->setLogMessage("[M] - Set render layer to " + std::to_string(getViewParameters().Layer0));
     }
 
-    if (m_engine.ProcessKeyDown(ysKey::Code::OEM_Comma)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::OEM_Comma) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::DpadLeft))
+    {
         if (getViewParameters().Layer0 - 1 >= 0)
             setViewLayer(getViewParameters().Layer0 - 1);
 
         m_infoCluster->setLogMessage("[,] - Set render layer to " + std::to_string(getViewParameters().Layer0));
     }
 
-    if (m_engine.ProcessKeyDown(ysKey::Code::D)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::D) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::FaceLeft))
+    {
         m_simulator->m_dyno.m_enabled = !m_simulator->m_dyno.m_enabled;
 
         const std::string msg = m_simulator->m_dyno.m_enabled
@@ -871,7 +920,9 @@ void EngineSimApplication::processEngineInput() {
         m_infoCluster->setLogMessage(msg);
     }
 
-    if (m_engine.ProcessKeyDown(ysKey::Code::H)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::H) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::FaceRight))
+    {
         m_simulator->m_dyno.m_hold = !m_simulator->m_dyno.m_hold;
 
         const std::string msg = m_simulator->m_dyno.m_hold
@@ -905,7 +956,9 @@ void EngineSimApplication::processEngineInput() {
     m_simulator->m_dyno.m_rotationSpeed = m_dynoSpeed;
 
     const bool prevStarterEnabled = m_simulator->m_starterMotor.m_enabled;
-    if (m_engine.IsKeyDown(ysKey::Code::S)) {
+    if (m_engine.IsKeyDown(ysKey::Code::S) ||
+        m_engine.IsGamepadButtonDown(ysGamepad::Button::FaceDown))
+    {
         m_simulator->m_starterMotor.m_enabled = true;
     }
     else {
@@ -919,7 +972,9 @@ void EngineSimApplication::processEngineInput() {
         m_infoCluster->setLogMessage(msg);
     }
 
-    if (m_engine.ProcessKeyDown(ysKey::Code::A)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::A) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::FaceUp))
+    {
         m_simulator->getEngine()->getIgnitionModule()->m_enabled =
             !m_simulator->getEngine()->getIgnitionModule()->m_enabled;
 
@@ -929,13 +984,17 @@ void EngineSimApplication::processEngineInput() {
         m_infoCluster->setLogMessage(msg);
     }
 
-    if (m_engine.ProcessKeyDown(ysKey::Code::Up)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::Up) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::RightBumper))
+    {
         m_simulator->getTransmission()->changeGear(m_simulator->getTransmission()->getGear() + 1);
 
         m_infoCluster->setLogMessage(
             "UPSHIFTED TO " + std::to_string(m_simulator->getTransmission()->getGear() + 1));
     }
-    else if (m_engine.ProcessKeyDown(ysKey::Code::Down)) {
+    else if (m_engine.ProcessKeyDown(ysKey::Code::Down) ||
+             m_engine.ProcessGamepadButtonDown(ysGamepad::Button::LeftBumper))
+    {
         m_simulator->getTransmission()->changeGear(m_simulator->getTransmission()->getGear() - 1);
 
         if (m_simulator->getTransmission()->getGear() != -1) {
@@ -947,15 +1006,27 @@ void EngineSimApplication::processEngineInput() {
         }
     }
 
+    const float gamepadClutch = m_engine.GetGamepadTrigger(ysGamepad::Axis::RightTrigger);
     if (m_engine.IsKeyDown(ysKey::Code::T)) {
         m_targetClutchPressure -= 0.2 * dt;
+        m_gamepadClutchActive = false;
     }
     else if (m_engine.IsKeyDown(ysKey::Code::U)) {
         m_targetClutchPressure += 0.2 * dt;
+        m_gamepadClutchActive = false;
     }
     else if (m_engine.IsKeyDown(ysKey::Code::Shift)) {
         m_targetClutchPressure = 0.0;
+        m_gamepadClutchActive = false;
         m_infoCluster->setLogMessage("CLUTCH DEPRESSED");
+    }
+    else if (gamepadClutch > 0.02f) {
+        m_targetClutchPressure = 1.0 - gamepadClutch;
+        m_gamepadClutchActive = true;
+    }
+    else if (m_gamepadClutchActive) {
+        m_targetClutchPressure = 1.0;
+        m_gamepadClutchActive = false;
     }
     else if (!m_engine.IsKeyDown(ysKey::Code::Y)) {
         m_targetClutchPressure = 1.0;
@@ -1233,11 +1304,21 @@ void EngineSimApplication::handleEngineMenuInput() {
     if (m_engineScripts.empty()) return;
 
     const int count = static_cast<int>(m_engineScripts.size());
-    if (m_engine.ProcessKeyDown(ysKey::Code::Down)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::Down) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::DpadDown))
+    {
         m_engineMenuSelectedIndex = (m_engineMenuSelectedIndex + 1) % count;
     }
-    if (m_engine.ProcessKeyDown(ysKey::Code::Up)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::Up) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::DpadUp))
+    {
         m_engineMenuSelectedIndex = (m_engineMenuSelectedIndex - 1 + count) % count;
+    }
+    if (m_engine.ProcessGamepadButtonDown(ysGamepad::Button::FaceRight) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::Back))
+    {
+        m_engineMenuOpen = false;
+        return;
     }
 
     const int wheel = m_engine.GetMouseWheel();
@@ -1277,7 +1358,9 @@ void EngineSimApplication::handleEngineMenuInput() {
         }
     }
 
-    if (m_engine.ProcessKeyDown(ysKey::Code::Return)) {
+    if (m_engine.ProcessKeyDown(ysKey::Code::Return) ||
+        m_engine.ProcessGamepadButtonDown(ysGamepad::Button::FaceDown))
+    {
         loadSelectedEngineScript(m_engineScripts[m_engineMenuSelectedIndex]);
     }
 }

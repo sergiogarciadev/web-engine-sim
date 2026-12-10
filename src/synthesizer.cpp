@@ -106,10 +106,15 @@ void Synthesizer::initializeImpulseResponse(
 
 void Synthesizer::startAudioRenderingThread() {
     m_run = true;
+#if !defined(__EMSCRIPTEN__)
     m_thread = new std::thread(&Synthesizer::audioRenderingThread, this);
+#endif
 }
 
 void Synthesizer::endAudioRenderingThread() {
+#if defined(__EMSCRIPTEN__)
+    m_run = false;
+#else
     if (m_thread != nullptr) {
         m_run = false;
         endInputBlock();
@@ -119,6 +124,7 @@ void Synthesizer::endAudioRenderingThread() {
 
         m_thread = nullptr;
     }
+#endif
 }
 
 void Synthesizer::destroy() {
@@ -159,10 +165,12 @@ int Synthesizer::readAudioOutput(int samples, int16_t *buffer) {
 }
 
 void Synthesizer::waitProcessed() {
+#if !defined(__EMSCRIPTEN__)
     {
         std::unique_lock<std::mutex> lk(m_lock0);
         m_cv0.wait(lk, [this] { return m_processed; });
     }
+#endif
 }
 
 void Synthesizer::writeInput(const double *data) {
@@ -209,7 +217,13 @@ void Synthesizer::endInputBlock() {
     m_processed = false;
 
     lk.unlock();
+#if defined(__EMSCRIPTEN__)
+    if (m_run) {
+        renderAudio();
+    }
+#else
     m_cv0.notify_one();
+#endif
 }
 
 void Synthesizer::audioRenderingThread() {
@@ -222,12 +236,21 @@ void Synthesizer::audioRenderingThread() {
 void Synthesizer::renderAudio() {
     std::unique_lock<std::mutex> lk0(m_lock0);
 
+#if defined(__EMSCRIPTEN__)
+    if (!m_run || m_inputChannelCount == 0 ||
+        m_inputChannels[0].data.size() == 0 || m_audioBuffer.size() >= 2000)
+    {
+        m_processed = true;
+        return;
+    }
+#else
     m_cv0.wait(lk0, [this] {
         const bool inputAvailable =
             m_inputChannels[0].data.size() > 0
             && m_audioBuffer.size() < 2000;
         return !m_run || (inputAvailable && !m_processed);
     });
+#endif
 
     const int n = std::min(
         std::max(0, 2000 - (int)m_audioBuffer.size()),

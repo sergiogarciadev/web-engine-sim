@@ -47,6 +47,20 @@ add_flex_bison_dependency(lexer parser)
 include_directories(${CMAKE_CURRENT_BINARY_DIR})
 if (WIN32)
     include_directories(dependencies/libraries/flex/include)
+elseif (EMSCRIPTEN)
+    get_filename_component(_flex_bin_dir "${FLEX_EXECUTABLE}" DIRECTORY)
+    get_filename_component(_flex_prefix "${_flex_bin_dir}" DIRECTORY)
+    find_file(HOST_FLEXLEXER_H FlexLexer.h
+        HINTS "${_flex_prefix}/include"
+        PATHS /usr/include /usr/local/include
+        NO_CMAKE_FIND_ROOT_PATH
+    )
+    if (HOST_FLEXLEXER_H)
+        configure_file("${HOST_FLEXLEXER_H}" "${CMAKE_CURRENT_BINARY_DIR}/flex_include/FlexLexer.h" COPYONLY)
+        include_directories("${CMAKE_CURRENT_BINARY_DIR}/flex_include")
+    else()
+        include_directories(dependencies/libraries/flex/include)
+    endif()
 endif()
 include_directories(include)
 

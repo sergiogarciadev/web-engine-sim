@@ -66,19 +66,10 @@ The port to Linux, WebAssembly and Gamepad support was assisted by AI.
 
 All dependencies (`raylib` and `googletest`) are fetched automatically via CMake `FetchContent`, and `piranha` and `simple-2d-constraint-solver` are vendored under `dependencies/` (no git submodules or Boost required).
 
-### Step 2 - Install CMake
-Install the latest version of CMake [here](https://cmake.org/) if it's not already installed.
-
-### Step 3 - Install Dependencies
-You will need to install the following dependencies and CMake will need to be able to locate them (ie. they need to be listed on your PATH):
-
-    1. SDL2
-    2. SDL2_image
-    3. Boost (make sure to build the optional dependencies)
-    4. Flex and Bison
-
-### Step 4 - Build and Run
-From the root directory of the project, run the following commands:
+### Prerequisites (All Platforms)
+- **CMake** (3.10+)
+- **C++17 compiler** (GCC, Clang, or MSVC)
+- **Flex** and **Bison**
 
 ### Linux
 
@@ -90,7 +81,6 @@ sudo apt-get install -y cmake ninja-build g++ flex bison \
   libgl1-mesa-dev libglu1-mesa-dev
 ```
 Configure, build, and run:
-
 ```bash
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build --target engine-sim-app
@@ -105,8 +95,7 @@ Install **CMake**, **Visual Studio** (C++ desktop workload), and **Flex/Bison** 
 cmake -B build -DCMAKE_BUILD_TYPE=Release -DCMAKE_POLICY_VERSION_MINIMUM=3.5
 cmake --build build --config Release --target engine-sim-app
 cd build
-cmake ..
-cmake --build .
+.\Release\engine-sim-app.exe
 ```
 
 ### Web (WebAssembly)

@@ -3,6 +3,11 @@
 #include <raylib.h>
 #include <rlgl.h>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/html5.h>
+#endif
+
+#if !defined(__EMSCRIPTEN__)
 extern "C" {
     int glfwJoystickIsGamepad(int jid);
     const char *glfwGetJoystickGUID(int jid);
@@ -10,6 +15,7 @@ extern "C" {
     const float *glfwGetJoystickAxes(int jid, int *count);
     const unsigned char *glfwGetJoystickButtons(int jid, int *count);
 }
+#endif
 
 #include <algorithm>
 #include <atomic>
@@ -734,7 +740,9 @@ namespace dbasic {
         InitWindow(settings.WindowWidth, settings.WindowHeight,
                    settings.WindowTitle ? settings.WindowTitle : "Engine Sim");
         SetExitKey(KEY_NULL);
+#if !defined(__EMSCRIPTEN__)
         SetTargetFPS(60);
+#endif
 
         if (settings.WindowStyle == ysWindow::WindowStyle::Fullscreen) {
             ToggleFullscreen();
@@ -751,6 +759,25 @@ namespace dbasic {
         }
 
         // Load GPU triangle shader for fast geometry rendering
+#if defined(__EMSCRIPTEN__)
+        const char *vsCode = R"(
+            #version 100
+            attribute vec3 vertexPosition;
+            uniform mat4 mvp;
+            void main() {
+                vec4 clip = mvp * vec4(vertexPosition, 1.0);
+                gl_Position = vec4(clip.xy, 0.0, clip.w);
+            }
+        )";
+        const char *fsCode = R"(
+            #version 100
+            precision mediump float;
+            uniform vec4 colDiffuse;
+            void main() {
+                gl_FragColor = colDiffuse;
+            }
+        )";
+#else
         const char *vsCode = R"(
             #version 330
             in vec3 vertexPosition;
@@ -768,6 +795,7 @@ namespace dbasic {
                 finalColor = colDiffuse;
             }
         )";
+#endif
         g_triShader = LoadShaderFromMemory(vsCode, fsCode);
         g_triMvpLoc = GetShaderLocation(g_triShader, "mvp");
         g_triColorLoc = GetShaderLocation(g_triShader, "colDiffuse");
@@ -797,6 +825,12 @@ namespace dbasic {
     }
 
     static bool isLikelyGamepadDevice(int jid, bool &isKnownGamepad, bool &isPreferredName) {
+#if defined(__EMSCRIPTEN__)
+        (void)jid;
+        isKnownGamepad = true;
+        isPreferredName = true;
+        return true;
+#else
         isKnownGamepad = (glfwJoystickIsGamepad(jid) != 0);
         isPreferredName = false;
 
@@ -837,6 +871,7 @@ namespace dbasic {
             return true;
         }
         return (axisCount >= 4 && buttonCount >= 10);
+#endif
     }
 
     void DeltaEngine::StartFrame() {
@@ -861,6 +896,7 @@ namespace dbasic {
                 }
 
                 if (!isKnown) {
+#if !defined(__EMSCRIPTEN__)
                     const char *guid = glfwGetJoystickGUID(i);
                     if (guid && guid[0] != '\0') {
                         const char *jname = glfwGetJoystickName(i);
@@ -891,6 +927,7 @@ namespace dbasic {
                         }
                         SetGamepadMappings(mapping.c_str());
                     }
+#endif
                 }
 
                 const int score = (isPreferred ? 2 : 0) + (isKnown ? 1 : 0);
@@ -936,7 +973,11 @@ namespace dbasic {
     }
 
     bool DeltaEngine::IsOpen() const {
+#if defined(__EMSCRIPTEN__)
+        return true;
+#else
         return !WindowShouldClose();
+#endif
     }
 
     int DeltaEngine::GetScreenWidth() const {
@@ -1015,12 +1056,31 @@ namespace dbasic {
 
     float DeltaEngine::GetGamepadTrigger(ysGamepad::Axis trigger) const {
         if (!IsGamepadConnected()) return 0.0f;
+#if defined(__EMSCRIPTEN__)
+        EmscriptenGamepadEvent gp{};
+        if (emscripten_get_gamepad_status(m_activeGamepad, &gp) == EMSCRIPTEN_RESULT_SUCCESS && gp.connected) {
+            // W3C Standard Gamepad API maps LT to analogButton[6] and RT to analogButton[7] (0.0 .. 1.0)
+            const int btnIdx = (trigger == ysGamepad::Axis::LeftTrigger) ? 6 : 7;
+            if (gp.numButtons > btnIdx) {
+                return std::clamp(static_cast<float>(gp.analogButton[btnIdx]), 0.0f, 1.0f);
+            }
+            if (gp.numAxes >= 6) {
+                const int axIdx = (trigger == ysGamepad::Axis::LeftTrigger) ? 4 : 5;
+                return std::clamp((static_cast<float>(gp.axis[axIdx]) + 1.0f) * 0.5f, 0.0f, 1.0f);
+            }
+        }
+        const int btn = (trigger == ysGamepad::Axis::LeftTrigger)
+            ? GAMEPAD_BUTTON_LEFT_TRIGGER_2
+            : GAMEPAD_BUTTON_RIGHT_TRIGGER_2;
+        return ::IsGamepadButtonDown(m_activeGamepad, btn) ? 1.0f : 0.0f;
+#else
         const bool calibrated = (trigger == ysGamepad::Axis::LeftTrigger)
             ? m_ltCalibrated[m_activeGamepad]
             : m_rtCalibrated[m_activeGamepad];
         if (!calibrated) return 0.0f;
         const float raw = GetGamepadAxisMovement(m_activeGamepad, mapGamepadAxis(trigger));
         return std::clamp((raw + 1.0f) * 0.5f, 0.0f, 1.0f);
+#endif
     }
 
     static void ensureGpuBuffersUploaded(ysGPUBuffer *vertexBuffer, ysGPUBuffer *indexBuffer) {

@@ -49,6 +49,9 @@ set_property(TARGET gtest_main PROPERTY FOLDER "gtest")
 
 set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
 set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
+if (EMSCRIPTEN)
+    set(PLATFORM "Web" CACHE STRING "" FORCE)
+endif()
 FetchContent_Declare(
     raylib
     URL https://github.com/raysan5/raylib/archive/refs/tags/5.5.tar.gz
@@ -286,6 +289,25 @@ endif (PIRANHA_ENABLED)
 
 target_include_directories(engine-sim-app
     PUBLIC dependencies)
+
+if (EMSCRIPTEN)
+    set_target_properties(engine-sim-app PROPERTIES
+        OUTPUT_NAME "index"
+        SUFFIX ".html"
+        LINK_DEPENDS "${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
+    )
+    target_link_options(engine-sim-app PRIVATE
+        -sUSE_GLFW=3
+        -sALLOW_MEMORY_GROWTH=1
+        -sSTACK_SIZE=2097152
+        -sEXPORTED_RUNTIME_METHODS=HEAPF32
+        -sMINIFY_HTML=0
+        "SHELL:--shell-file ${CMAKE_CURRENT_SOURCE_DIR}/web/shell.html"
+        "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/assets@/assets"
+        "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/es@/es"
+        "SHELL:--preload-file ${CMAKE_CURRENT_SOURCE_DIR}/fonts@/fonts"
+    )
+endif()
 
 add_subdirectory(dependencies)
 

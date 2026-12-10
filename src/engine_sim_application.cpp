@@ -22,6 +22,10 @@
 #include <stdlib.h>
 #include <sstream>
 
+#if defined(__EMSCRIPTEN__)
+#include <emscripten/emscripten.h>
+#endif
+
 std::string EngineSimApplication::s_buildVersion = "0.1.12a";
 
 EngineSimApplication::EngineSimApplication() {
@@ -95,6 +99,9 @@ void EngineSimApplication::initialize(void *instance, ysContextObject::DeviceAPI
         fontDir = "fonts";
     }
     m_assetPath = "../assets";
+    if (!std::filesystem::exists(m_assetPath) && std::filesystem::exists("assets")) {
+        m_assetPath = "assets";
+    }
     if (confPath.Exists()) {
         std::fstream confFile(confPath.ToString(), std::ios::in);
 
@@ -330,10 +337,31 @@ float EngineSimApplication::unitsToPixels(float units) const {
 }
 
 void EngineSimApplication::run() {
-    while (true) {
-        m_engine.StartFrame();
+#if defined(__EMSCRIPTEN__)
+    emscripten_set_main_loop_arg(
+        [](void *arg) {
+            static_cast<EngineSimApplication *>(arg)->stepFrame();
+        },
+        this,
+        0,
+        1);
+#else
+    while (stepFrame()) {
+        /* void */
+    }
+#endif
 
-        if (!m_engine.IsOpen()) break;
+    if (isRecording()) {
+        stopRecording();
+    }
+
+    m_simulator->endAudioRenderingThread();
+}
+
+bool EngineSimApplication::stepFrame() {
+    m_engine.StartFrame();
+
+    if (!m_engine.IsOpen()) return false;
 
         const bool gamepadConnected = m_engine.IsGamepadConnected();
         if (gamepadConnected != m_gamepadWasConnected) {
@@ -360,7 +388,7 @@ void EngineSimApplication::run() {
             if (m_engineMenuOpen) {
                 m_engineMenuOpen = false;
             } else {
-                break;
+                return false;
             }
         }
 
@@ -455,13 +483,7 @@ void EngineSimApplication::run() {
         if (isRecording()) {
             recordFrame();
         }
-    }
-
-    if (isRecording()) {
-        stopRecording();
-    }
-
-    m_simulator->endAudioRenderingThread();
+    return true;
 }
 
 void EngineSimApplication::destroy() {
@@ -684,7 +706,7 @@ void EngineSimApplication::loadScript() {
 #ifdef ATG_ENGINE_SIM_PIRANHA_ENABLED
     es_script::Compiler compiler;
     compiler.initialize();
-    const bool compiled = compiler.compile("../assets/main.mr");
+    const bool compiled = compiler.compile((m_assetPath + "/main.mr").c_str());
     if (compiled) {
         const es_script::Compiler::Output output = compiler.execute();
         configure(output.applicationSettings);

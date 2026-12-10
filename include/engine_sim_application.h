@@ -39,6 +39,7 @@ class EngineSimApplication {
 
         void initialize(void *instance, ysContextObject::DeviceAPI api);
         void run();
+        bool stepFrame();
         void destroy();
 
         void loadEngine(Engine *engine, Vehicle *vehicle, Transmission *transmission);

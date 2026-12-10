@@ -1,5 +1,7 @@
 #include "../include/node_allocator.h"
 
+#include <cstdlib>
+
 piranha::NodeAllocator::NodeAllocator() {
     /* void */
 }

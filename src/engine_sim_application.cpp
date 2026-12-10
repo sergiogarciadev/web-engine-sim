@@ -9,20 +9,18 @@
 #include "../include/cylinder_head_object.h"
 #include "../include/ui_button.h"
 #include "../include/combustion_chamber_object.h"
-#include "../include/csv_io.h"
 #include "../include/exhaust_system.h"
 #include "../include/feedback_comb_filter.h"
 #include "../include/utilities.h"
 
 #include "../scripting/include/compiler.h"
 
+#include <algorithm>
 #include <chrono>
+#include <filesystem>
+#include <fstream>
 #include <stdlib.h>
 #include <sstream>
-
-#if ATG_ENGINE_SIM_DISCORD_ENABLED
-#include "../discord/Discord.h"
-#endif
 
 std::string EngineSimApplication::s_buildVersion = "0.1.12a";
 
@@ -92,34 +90,36 @@ void EngineSimApplication::initialize(void *instance, ysContextObject::DeviceAPI
     dbasic::Path modulePath = dbasic::GetModulePath();
     dbasic::Path confPath = modulePath.Append("delta.conf");
 
-    std::string enginePath = "../dependencies/submodules/delta-studio/engines/basic";
+    std::string fontDir = "../fonts";
+    if (!std::filesystem::exists(fontDir) && std::filesystem::exists("fonts")) {
+        fontDir = "fonts";
+    }
     m_assetPath = "../assets";
     if (confPath.Exists()) {
         std::fstream confFile(confPath.ToString(), std::ios::in);
 
-        std::getline(confFile, enginePath);
+        std::string unusedEnginePath;
+        std::getline(confFile, unusedEnginePath);
         std::getline(confFile, m_assetPath);
-        enginePath = modulePath.Append(enginePath).ToString();
         m_assetPath = modulePath.Append(m_assetPath).ToString();
 
         confFile.close();
     }
 
-    m_engine.GetConsole()->SetDefaultFontDirectory(enginePath + "/fonts/");
+    m_engine.GetConsole()->SetDefaultFontDirectory(fontDir);
 
-    const std::string shaderPath = enginePath + "/shaders/";
-    const std::string winTitle = "Engine Sim | AngeTheGreat | v" + s_buildVersion;
+    const std::string winTitle = "Engine Sim | v" + s_buildVersion;
     dbasic::DeltaEngine::GameEngineSettings settings;
     settings.API = api;
     settings.DepthBuffer = false;
     settings.Instance = instance;
-    settings.ShaderDirectory = shaderPath.c_str();
+    settings.ShaderDirectory = nullptr;
     settings.WindowTitle = winTitle.c_str();
     settings.WindowPositionX = 0;
     settings.WindowPositionY = 0;
     settings.WindowStyle = ysWindow::WindowStyle::Windowed;
-    settings.WindowWidth = 1920;
-    settings.WindowHeight = 1080;
+    settings.WindowWidth = 1280;
+    settings.WindowHeight = 720;
 
     m_engine.CreateGameWindow(settings);
 
@@ -182,21 +182,6 @@ void EngineSimApplication::initialize() {
         : ysAudioSource::Mode::Stop);
     m_audioSource->SetPan(0.0f);
     m_audioSource->SetVolume(1.0f);
-
-#ifdef ATG_ENGINE_SIM_DISCORD_ENABLED
-    // Create a global instance of discord-rpc
-    CDiscord::CreateInstance();
-
-    // Enable it, this needs to be set via a config file of some sort. 
-    GetDiscordManager()->SetUseDiscord(true);
-    DiscordRichPresence passMe = { 0 };
-
-    std::string engineName = (m_iceEngine != nullptr)
-        ? m_iceEngine->getName()
-        : "Broken Engine";
-
-    GetDiscordManager()->SetStatus(passMe, engineName, s_buildVersion);
-#endif /* ATG_ENGINE_SIM_DISCORD_ENABLED */
 }
 
 void EngineSimApplication::process(float frame_dt) {
@@ -349,11 +334,24 @@ void EngineSimApplication::run() {
         m_engine.StartFrame();
 
         if (!m_engine.IsOpen()) break;
-        if (m_engine.ProcessKeyDown(ysKey::Code::Escape)) {
-            break;
+
+        if (m_engine.ProcessKeyDown(ysKey::Code::L)) {
+            m_engineMenuOpen = !m_engineMenuOpen;
+            if (m_engineMenuOpen) {
+                scanEngineScripts();
+                m_engineMenuLastWheel = m_engine.GetMouseWheel();
+            }
         }
 
-        if (m_engine.ProcessKeyDown(ysKey::Code::Return)) {
+        if (m_engine.ProcessKeyDown(ysKey::Code::Escape)) {
+            if (m_engineMenuOpen) {
+                m_engineMenuOpen = false;
+            } else {
+                break;
+            }
+        }
+
+        if (!m_engineMenuOpen && m_engine.ProcessKeyDown(ysKey::Code::Return)) {
             m_audioSource->SetMode(ysAudioSource::Mode::Stop);
             loadScript();
             if (m_simulator->getEngine() != nullptr) {
@@ -383,7 +381,11 @@ void EngineSimApplication::run() {
 
         updateScreenSizeStability();
 
-        processEngineInput();
+        if (m_engineMenuOpen) {
+            handleEngineMenuInput();
+        } else {
+            processEngineInput();
+        }
 
         if (m_engine.ProcessKeyDown(ysKey::Code::Insert) &&
             m_engine.GetGameWindow()->IsActive()) {
@@ -399,15 +401,43 @@ void EngineSimApplication::run() {
             stopRecording();
         }
 
+        const bool profileEnabled = (std::getenv("ENGINE_SIM_PROFILE") != nullptr);
+        auto t0 = std::chrono::steady_clock::now();
+
         if (!m_paused || m_engine.ProcessKeyDown(ysKey::Code::Right)) {
             process(m_engine.GetFrameLength());
         }
+        auto t1 = std::chrono::steady_clock::now();
 
-        m_uiManager.update(m_engine.GetFrameLength());
+        if (!m_engineMenuOpen) {
+            m_uiManager.update(m_engine.GetFrameLength());
+        }
+        auto t2 = std::chrono::steady_clock::now();
 
         renderScene();
 
+        if (m_engineMenuOpen) {
+            renderEngineMenu();
+        }
+        auto t3 = std::chrono::steady_clock::now();
+
         m_engine.EndFrame();
+        auto t4 = std::chrono::steady_clock::now();
+
+        if (profileEnabled) {
+            static int frameIdx = 0;
+            ++frameIdx;
+            if (frameIdx <= 5 || (frameIdx % 15) == 0) {
+                auto ms = [](auto a, auto b) {
+                    return std::chrono::duration<double, std::milli>(b - a).count();
+                };
+                fprintf(stderr,
+                    "[PROFILE] frame=%d total=%.2fms (process=%.2fms, ui=%.2fms, render=%.2fms, endFrame=%.2fms, fps=%.1f)\n",
+                    frameIdx, ms(t0, t4), ms(t0, t1), ms(t1, t2), ms(t2, t3), ms(t3, t4),
+                    m_engine.GetAverageFramerate());
+                fflush(stderr);
+            }
+        }
 
         if (isRecording()) {
             recordFrame();
@@ -561,6 +591,24 @@ void EngineSimApplication::configure(const ApplicationSettings &settings) {
 }
 
 void EngineSimApplication::createObjects(Engine *engine) {
+    double minX = -0.15, maxX = 0.15;
+    double minY = -0.15, maxY = 0.15;
+    if (engine != nullptr) {
+        for (int i = 0; i < engine->getCylinderBankCount(); ++i) {
+            CylinderBank *bank = engine->getCylinderBank(i);
+            const double pad = bank->getBore() * 0.75;
+            double x0 = 0.0, y0 = 0.0, x1 = 0.0, y1 = 0.0;
+            bank->getPositionAboveDeck(0.0, &x0, &y0);
+            bank->getPositionAboveDeck(bank->getBore() * 1.4, &x1, &y1);
+            minX = std::min({ minX, x0 - pad, x1 - pad });
+            maxX = std::max({ maxX, x0 + pad, x1 + pad });
+            minY = std::min({ minY, y0 - pad, y1 - pad });
+            maxY = std::max({ maxY, y0 + pad, y1 + pad });
+        }
+    }
+    m_engineBoundsSpanX = static_cast<float>(maxX - minX);
+    m_engineBoundsSpanY = static_cast<float>(maxY - minY);
+
     for (int i = 0; i < engine->getCylinderCount(); ++i) {
         ConnectingRodObject *rodObject = new ConnectingRodObject;
         rodObject->initialize(this);
@@ -1011,7 +1059,12 @@ void EngineSimApplication::renderScene() {
     }
 
     const float cameraAspectRatio =
-        m_engineView->m_bounds.width() / m_engineView->m_bounds.height();
+        m_engineView->m_bounds.width() / std::max(1.0f, m_engineView->m_bounds.height());
+    m_displayHeight = std::max({
+        static_cast<float>(units::distance(1.5, units::foot)),
+        m_engineBoundsSpanY * 1.25f,
+        (m_engineBoundsSpanX * 1.25f) / std::max(0.25f, cameraAspectRatio)
+    });
     m_engine.GetDevice()->ResizeRenderTarget(
         m_mainRenderTarget,
         m_engineView->m_bounds.width(),
@@ -1075,22 +1128,6 @@ void EngineSimApplication::refreshUserInterface() {
 
 void EngineSimApplication::startRecording() {
     m_recording = true;
-
-#ifdef ATG_ENGINE_SIM_VIDEO_CAPTURE
-    atg_dtv::Encoder::VideoSettings settings{};
-
-    // Output filename
-    settings.fname = "../workspace/video_capture/engine_sim_video_capture.mp4";
-    settings.inputWidth = m_engine.GetScreenWidth();
-    settings.inputHeight = m_engine.GetScreenHeight();
-    settings.width = settings.inputWidth;
-    settings.height = settings.inputHeight;
-    settings.hardwareEncoding = true;
-    settings.inputAlpha = true;
-    settings.bitRate = 40000000;
-
-    m_encoder.run(settings, 2);
-#endif /* ATG_ENGINE_SIM_VIDEO_CAPTURE */
 }
 
 void EngineSimApplication::updateScreenSizeStability() {
@@ -1117,20 +1154,179 @@ bool EngineSimApplication::readyToRecord() {
 
 void EngineSimApplication::stopRecording() {
     m_recording = false;
-
-#ifdef ATG_ENGINE_SIM_VIDEO_CAPTURE
-    m_encoder.commit();
-    m_encoder.stop();
-#endif /* ATG_ENGINE_SIM_VIDEO_CAPTURE */
 }
 
 void EngineSimApplication::recordFrame() {
-#ifdef ATG_ENGINE_SIM_VIDEO_CAPTURE
-    atg_dtv::Frame *frame = m_encoder.newFrame(false);
-    if (frame != nullptr && m_encoder.getError() == atg_dtv::Encoder::Error::None) {
-        m_engine.GetDevice()->ReadRenderTarget(m_engine.GetScreenRenderTarget(), frame->m_rgb);
+}
+
+void EngineSimApplication::scanEngineScripts() {
+    m_engineScripts.clear();
+    const std::filesystem::path enginesDir = std::filesystem::path(m_assetPath) / "engines";
+    if (!std::filesystem::exists(enginesDir)) return;
+
+    for (const auto &entry : std::filesystem::recursive_directory_iterator(enginesDir)) {
+        if (!entry.is_regular_file() || entry.path().extension() != ".mr") continue;
+
+        std::ifstream f(entry.path());
+        std::string line;
+        bool hasMain = false;
+        while (std::getline(f, line)) {
+            if (line.find("node main") != std::string::npos) {
+                hasMain = true;
+                break;
+            }
+        }
+        if (!hasMain) continue;
+
+        std::string rel = std::filesystem::relative(entry.path(), m_assetPath).generic_string();
+        m_engineScripts.push_back(rel);
     }
 
-    m_encoder.submitFrame();
-#endif /* ATG_ENGINE_SIM_VIDEO_CAPTURE */
+    std::sort(m_engineScripts.begin(), m_engineScripts.end());
+
+    // Detect currently active engine script from main.mr
+    std::ifstream mainFile(std::filesystem::path(m_assetPath) / "main.mr");
+    std::string line;
+    while (std::getline(mainFile, line)) {
+        auto q1 = line.find('"');
+        auto q2 = (q1 != std::string::npos) ? line.find('"', q1 + 1) : std::string::npos;
+        if (q1 != std::string::npos && q2 != std::string::npos) {
+            std::string imp = line.substr(q1 + 1, q2 - q1 - 1);
+            if (imp.rfind("engines/", 0) == 0) {
+                m_activeEngineScript = imp;
+                break;
+            }
+        }
+    }
+
+    for (int i = 0; i < static_cast<int>(m_engineScripts.size()); ++i) {
+        if (m_engineScripts[i] == m_activeEngineScript) {
+            m_engineMenuSelectedIndex = i;
+            break;
+        }
+    }
+    if (m_engineMenuSelectedIndex >= static_cast<int>(m_engineScripts.size())) {
+        m_engineMenuSelectedIndex = 0;
+    }
+}
+
+void EngineSimApplication::loadSelectedEngineScript(const std::string &relativeScriptPath) {
+    const std::filesystem::path mainPath = std::filesystem::path(m_assetPath) / "main.mr";
+    {
+        std::ofstream out(mainPath, std::ios::trunc);
+        out << "import \"engine_sim.mr\"\n"
+            << "import \"themes/default.mr\"\n"
+            << "import \"" << relativeScriptPath << "\"\n\n"
+            << "use_default_theme()\n"
+            << "main()\n";
+    }
+    m_activeEngineScript = relativeScriptPath;
+    m_audioSource->SetMode(ysAudioSource::Mode::Stop);
+    loadScript();
+    if (m_simulator->getEngine() != nullptr) {
+        m_audioSource->SetMode(ysAudioSource::Mode::Loop);
+    }
+    m_engineMenuOpen = false;
+}
+
+void EngineSimApplication::handleEngineMenuInput() {
+    if (m_engineScripts.empty()) return;
+
+    const int count = static_cast<int>(m_engineScripts.size());
+    if (m_engine.ProcessKeyDown(ysKey::Code::Down)) {
+        m_engineMenuSelectedIndex = (m_engineMenuSelectedIndex + 1) % count;
+    }
+    if (m_engine.ProcessKeyDown(ysKey::Code::Up)) {
+        m_engineMenuSelectedIndex = (m_engineMenuSelectedIndex - 1 + count) % count;
+    }
+
+    const int wheel = m_engine.GetMouseWheel();
+    if (wheel != m_engineMenuLastWheel) {
+        const int delta = wheel - m_engineMenuLastWheel;
+        m_engineMenuSelectedIndex = std::clamp(m_engineMenuSelectedIndex - delta, 0, count - 1);
+        m_engineMenuLastWheel = wheel;
+    }
+
+    const float panelW = 680.0f;
+    const float panelH = std::min(720.0f, static_cast<float>(m_screenHeight) - 80.0f);
+    const float panelX = (static_cast<float>(m_screenWidth) - panelW) * 0.5f;
+    const float panelY = (static_cast<float>(m_screenHeight) - panelH) * 0.5f;
+    const float listTop = panelY + 64.0f;
+    const float rowH = 30.0f;
+    const int maxVisible = std::max(1, static_cast<int>((panelH - 84.0f) / rowH));
+
+    if (m_engineMenuSelectedIndex < m_engineMenuScrollOffset) {
+        m_engineMenuScrollOffset = m_engineMenuSelectedIndex;
+    } else if (m_engineMenuSelectedIndex >= m_engineMenuScrollOffset + maxVisible) {
+        m_engineMenuScrollOffset = m_engineMenuSelectedIndex - maxVisible + 1;
+    }
+
+    int mx = 0, myBottomUp = 0;
+    m_engine.GetOsMousePos(&mx, &myBottomUp);
+    const float my = static_cast<float>(m_screenHeight) - static_cast<float>(myBottomUp);
+    if (mx >= panelX + 12.0f && mx <= panelX + panelW - 12.0f &&
+        my >= listTop && my <= listTop + maxVisible * rowH)
+    {
+        const int hovered = m_engineMenuScrollOffset + static_cast<int>((my - listTop) / rowH);
+        if (hovered >= 0 && hovered < count) {
+            if (m_engine.ProcessMouseButtonDown(ysMouse::Button::Left)) {
+                m_engineMenuSelectedIndex = hovered;
+                loadSelectedEngineScript(m_engineScripts[hovered]);
+                return;
+            }
+        }
+    }
+
+    if (m_engine.ProcessKeyDown(ysKey::Code::Return)) {
+        loadSelectedEngineScript(m_engineScripts[m_engineMenuSelectedIndex]);
+    }
+}
+
+void EngineSimApplication::renderEngineMenu() {
+    const float sw = static_cast<float>(m_screenWidth);
+    const float sh = static_cast<float>(m_screenHeight);
+    m_engine.DrawOverlayRect(0.0f, 0.0f, sw, sh, 0x000000AA);
+
+    const float panelW = 680.0f;
+    const float panelH = std::min(720.0f, sh - 80.0f);
+    const float panelX = (sw - panelW) * 0.5f;
+    const float panelY = (sh - panelH) * 0.5f;
+
+    m_engine.DrawOverlayRect(panelX, panelY, panelW, panelH, 0x0E1012F2);
+    m_engine.DrawOverlayRectOutline(panelX, panelY, panelW, panelH, 2.0f, 0xFFFFFFFF);
+    m_engine.DrawOverlayText(
+        "SELECT ENGINE SCRIPT  (Up/Down, Enter or Click to Load, L/Esc to Close)",
+        panelX + 18.0f,
+        panelY + 18.0f,
+        18.0f,
+        0xFFFFFFFF);
+    m_engine.DrawOverlayRect(panelX + 12.0f, panelY + 50.0f, panelW - 24.0f, 1.0f, 0xFFFFFF55);
+
+    const float listTop = panelY + 64.0f;
+    const float rowH = 30.0f;
+    const int maxVisible = std::max(1, static_cast<int>((panelH - 84.0f) / rowH));
+    const int count = static_cast<int>(m_engineScripts.size());
+
+    for (int row = 0; row < maxVisible && (m_engineMenuScrollOffset + row) < count; ++row) {
+        const int idx = m_engineMenuScrollOffset + row;
+        const float rowY = listTop + row * rowH;
+        const bool isSelected = (idx == m_engineMenuSelectedIndex);
+        const bool isActive = (m_engineScripts[idx] == m_activeEngineScript);
+
+        if (isSelected) {
+            m_engine.DrawOverlayRect(panelX + 12.0f, rowY, panelW - 24.0f, rowH - 2.0f, 0xEF4545DD);
+        } else if (isActive) {
+            m_engine.DrawOverlayRect(panelX + 12.0f, rowY, panelW - 24.0f, rowH - 2.0f, 0xFFFFFF22);
+        }
+
+        std::string label = m_engineScripts[idx];
+        if (isActive) label += "  [ACTIVE]";
+
+        m_engine.DrawOverlayText(
+            label,
+            panelX + 24.0f,
+            rowY + 5.0f,
+            18.0f,
+            isSelected ? 0xFFFFFFFF : (isActive ? 0xBDD869FF : 0xDDDDDDFF));
+    }
 }

@@ -2,6 +2,9 @@
 
 #include "../include/engine_sim_application.h"
 
+#include <algorithm>
+#include <cmath>
+
 EngineView::EngineView() {
     m_pan = { 0, units::distance(-6, units::inch) };
     m_checkMouse = true;
@@ -36,15 +39,17 @@ void EngineView::onDrag(const Point &p0, const Point &mouse0, const Point &mouse
         m_app->pixelsToUnits(delta.y)
     };
 
-    m_pan = m_dragStart + deltaUnits;
+    const float maxPan = static_cast<float>(units::distance(1.5, units::foot));
+    m_pan.x = std::clamp(m_dragStart.x + deltaUnits.x, -maxPan, maxPan);
+    m_pan.y = std::clamp(m_dragStart.y + deltaUnits.y, -maxPan, maxPan);
 }
 
 void EngineView::onMouseScroll(int scroll) {
-    const float f = std::powf(2.0, (float)scroll / 500.0f);
+    const float f = std::pow(2.0f, static_cast<float>(scroll) / 500.0f);
 
     const Point prevCenter = getCenter();
 
-    m_zoom *= f;
+    m_zoom = std::clamp(m_zoom * f, 0.4f, 2.5f);
     const Point newCenter = getCenter();
 
     Point diff = newCenter - prevCenter;

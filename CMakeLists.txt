@@ -1,20 +1,10 @@
 cmake_minimum_required(VERSION 3.10)
 
-option(DTV "Enable video output" OFF)
 option(PIRANHA_ENABLED "Enable scripting input" ON)
-option(DISCORD_ENABLED "Enable Discord Rich Presence" ON)
-
-if (DTV)
-    add_compile_definitions(ATG_ENGINE_SIM_VIDEO_CAPTURE)
-endif (DTV)
 
 if (PIRANHA_ENABLED)
     add_compile_definitions(ATG_ENGINE_SIM_PIRANHA_ENABLED)
 endif (PIRANHA_ENABLED)
-
-if (DISCORD_ENABLED)
-    add_compile_definitions(ATG_ENGINE_SIM_DISCORD_ENABLED)
-endif (DISCORD_ENABLED)
 
 # Enable group projects in folders
 set_property(GLOBAL PROPERTY USE_FOLDERS ON)
@@ -22,7 +12,19 @@ set_property(GLOBAL PROPERTY PREDEFINED_TARGETS_FOLDER "cmake")
 
 project(engine-sim)
 
+if (NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
+    set(CMAKE_BUILD_TYPE Release CACHE STRING "Build type" FORCE)
+endif()
+
 set(CMAKE_CXX_STANDARD 17)
+
+if (NOT MSVC)
+    add_compile_definitions(__forceinline=inline "__int64=long long")
+    add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-include> $<$<COMPILE_LANGUAGE:CXX>:cstring>)
+    if (CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
+        add_compile_options($<$<COMPILE_LANGUAGE:CXX>:-Wno-changes-meaning>)
+    endif()
+endif()
 
 # ========================================================
 # GTEST
@@ -43,6 +45,17 @@ set_property(TARGET gtest PROPERTY FOLDER "gtest")
 set_property(TARGET gtest_main PROPERTY FOLDER "gtest")
 
 # ========================================================
+# RAYLIB
+
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_GAMES OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(
+    raylib
+    URL https://github.com/raysan5/raylib/archive/refs/tags/5.5.tar.gz
+)
+FetchContent_MakeAvailable(raylib)
+
+# ========================================================
 
 add_library(engine-sim STATIC
     # Source files
@@ -55,6 +68,7 @@ add_library(engine-sim STATIC
     src/cylinder_bank.cpp
     src/cylinder_head.cpp
     src/delay_filter.cpp
+    src/delta_raylib.cpp
     src/derivative_filter.cpp
     src/direct_throttle_linkage.cpp
     src/dynamometer.cpp
@@ -99,6 +113,7 @@ add_library(engine-sim STATIC
     include/cylinder_bank.h
     include/cylinder_head.h
     include/delay_filter.h
+    include/delta_raylib.h
     include/derivative_filter.h
     include/direct_throttle_linkage.h
     include/dynamometer.h
@@ -136,11 +151,10 @@ add_library(engine-sim STATIC
 
 target_link_libraries(engine-sim
     simple-2d-constraint-solver
-    csv-io
-    delta-basic)
+    raylib)
 
 target_include_directories(engine-sim
-    PUBLIC dependencies/submodules)
+    PUBLIC dependencies)
 
 if (PIRANHA_ENABLED)
     add_library(engine-sim-script-interpreter STATIC
@@ -180,30 +194,18 @@ if (PIRANHA_ENABLED)
         scripting/include/transmission_node.h
         scripting/include/valvetrain_node.h
         scripting/include/vtec_valvetrain_node.h
-		scripting/include/vehicle_node.h
+        scripting/include/vehicle_node.h
     )
 
     target_include_directories(engine-sim-script-interpreter
-        PUBLIC dependencies/submodules)
+        PUBLIC dependencies)
 
     target_link_libraries(engine-sim-script-interpreter
-        csv-io
+        engine-sim
         piranha)
 endif (PIRANHA_ENABLED)
 
-if (DISCORD_ENABLED)
-    add_library(discord STATIC
-        # Source files
-        dependencies/discord/Discord.cpp
-
-        # Include files
-        dependencies/discord/Discord.h
-        dependencies/discord/discord_register.h
-        dependencies/discord/discord_rpc.h
-    )
-endif (DISCORD_ENABLED)
-
-add_executable(engine-sim-app WIN32
+add_executable(engine-sim-app
     # Source files
     src/main.cpp
     src/engine_sim_application.cpp
@@ -240,7 +242,6 @@ add_executable(engine-sim-app WIN32
 
     # Include files
     include/delta.h
-    include/dtv.h
     include/engine_sim_application.h
     include/geometry_generator.h
     include/simulation_object.h
@@ -278,26 +279,13 @@ target_link_libraries(engine-sim-app
     engine-sim
 )
 
-if (DTV)
-    target_link_libraries(engine-sim-app
-        direct-to-video)
-endif (DTV)
-
 if (PIRANHA_ENABLED)
     target_link_libraries(engine-sim-app
         engine-sim-script-interpreter)
 endif (PIRANHA_ENABLED)
 
-if (DISCORD_ENABLED)
-    add_library(discord-rpc STATIC IMPORTED)
-    set_property(TARGET discord-rpc PROPERTY IMPORTED_LOCATION ${PROJECT_SOURCE_DIR}/dependencies/discord/lib/discord-rpc.lib)
-    target_link_libraries(engine-sim-app
-    	discord
-	discord-rpc)
-endif (DISCORD_ENABLED)
-
 target_include_directories(engine-sim-app
-    PUBLIC dependencies/submodules)
+    PUBLIC dependencies)
 
 add_subdirectory(dependencies)
 

@@ -10,3 +10,12 @@ compile_commands.json
 
 # Blender temporary files
 *.blend1
+
+# Python cache
+__pycache__/
+*.pyc
+
+# Test output files
+gas_system_test_output.csv
+intake_stroke.csv
+error_log.log

@@ -24,7 +24,6 @@
 #include "transmission.h"
 
 #include "delta.h"
-#include "dtv.h"
 
 #include <vector>
 
@@ -113,7 +112,7 @@ class EngineSimApplication {
         int m_gameWindowHeight;
         int m_screenWidth;
         int m_screenHeight;
-        
+
         ApplicationSettings m_applicationSettings;
         dbasic::ShaderSet m_shaderSet;
         Shaders m_shaders;
@@ -159,6 +158,23 @@ class EngineSimApplication {
         void recordFrame();
         bool isRecording() const { return m_recording; }
 
+        void scanEngineScripts();
+        void loadSelectedEngineScript(const std::string &relativeScriptPath);
+        void handleEngineMenuInput();
+        void renderEngineMenu();
+
+        bool m_engineMenuOpen = false;
+        int m_engineMenuSelectedIndex = 0;
+        int m_engineMenuScrollOffset = 0;
+        int m_engineMenuLastWheel = 0;
+        std::vector<std::string> m_engineScripts;
+        std::string m_activeEngineScript;
+        bool m_gamepadWasConnected = false;
+        bool m_gamepadThrottleActive = false;
+        bool m_gamepadClutchActive = false;
+        float m_engineBoundsSpanX = 0.6f;
+        float m_engineBoundsSpanY = 0.6f;
+
         static constexpr int ScreenResolutionHistoryLength = 5;
         int m_screenResolution[ScreenResolutionHistoryLength][2];
         int m_screenResolutionIndex;
@@ -183,10 +199,6 @@ class EngineSimApplication {
 
         int m_oscillatorSampleOffset;
         int m_screen;
-
-#ifdef ATG_ENGINE_SIM_VIDEO_CAPTURE
-        atg_dtv::Encoder m_encoder;
-#endif /* ATG_ENGINE_SIM_VIDEO_CAPTURE */
 };
 
 #endif /* ATG_ENGINE_SIM_ENGINE_SIM_APPLICATION_H */
